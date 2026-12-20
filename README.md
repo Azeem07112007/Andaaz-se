@@ -1,21 +1,49 @@
-# Andaaz Se — AI Cooking Demonstration to Recipe Generator
+# Andaaz Se — AI Cooking Demonstration to Personalized Recipe Generator
 
-**Andaaz Se** converts cooking demonstration videos into structured, beginner-friendly recipes by fusing **what the cook says** (speech recognition), **what the cook physically does** (FFmpeg + OpenCV + multimodal vision), and **agentic synthesis** (Strands Agents).
+**Andaaz Se** converts cooking demonstration videos (MP4 uploads or YouTube links) into structured, beginner-friendly, and personalized recipes by fusing **what the cook says** (multilingual speech recognition), **what the cook physically does** (FFmpeg + OpenCV + multimodal vision), and **agentic synthesis & adaptation** (Strands Agents).
 
-Every uploaded video is processed dynamically—never from hardcoded or static recipe templates.
+Every uploaded or imported video is processed dynamically—never from hardcoded or static recipe templates.
 
 ---
 
-## Architecture & Workflow
+## Key Features
 
-1. **Video Upload (`POST /api/upload`)**: Accepts an MP4 cooking video, stores it locally for processing, and uploads it to **Amazon S3** when AWS S3 credentials are configured.
+- **YouTube Link Import & MP4 Upload**: Paste any YouTube video or Shorts URL (`yt-dlp`) or drag-and-drop an MP4 file, with instant video preview and clickable timestamp seeking.
+- **Multilingual Speech Recognition (English, Hindi & Tamil)**: Supports automatic language detection or explicit selection (`en`, `hi`, `ta`) across **Amazon Transcribe** (`en-US`, `en-IN`, `hi-IN`, `ta-IN`) and local `faster-whisper`.
+- **Multimodal Visual Cooking Analysis**: Samples representative frames via OpenCV and identifies physical cooking actions, visible ingredients, and visual cues (browning, sizzling, texture, consistency).
+- **"Cook It Your Way" Recipe Personalization**:
+  - Customize **servings** (`1–20`), **spice level** (`Very Mild` to `Extra Spicy`), **oil**, **salt**, **taste** (`Balanced`, `Tangy`, `Sweet`, `Savory`), **dietary preference** (`No Restriction`, `Vegetarian`, `Vegan`, `Egg-free`), and custom instructions.
+  - **Personal Cooking Profile**: Save default preferences in SQLite and override them per recipe without overwriting your saved profile.
+  - **Original vs. Personalized View**: Switch between the original video recipe and your adapted version with **What Changed** highlights.
+  - **Post-Adaptation Validation**: Verifies ingredient consistency, dietary compliance, unscaled cooking temperatures/durations, and food safety.
+- **Kitchen-Friendly Digital Cookbook & PDF Export**: Warm culinary light theme, responsive mobile layout, **Keep Screen Awake** toggle, **Mark Done** step tracking, interactive ingredient checklist, and one-click **Download PDF** export.
+
+---
+
+## How AWS Powers Andaaz Se
+
+Andaaz Se is architected around AWS managed AI and storage services, with seamless Gemini and local Ollama fallbacks for offline or constrained environments:
+
+1. **Amazon S3 (`S3StorageService`)**:
+   - Stores uploaded MP4 cooking videos (`{S3_PREFIX}/{video_id}/{filename}`) and FFmpeg-extracted 16kHz mono WAV audio tracks (`{S3_PREFIX}/{video_id}/audio.wav`).
+   - Acts as the durable media source for Amazon Transcribe jobs and preserves uploaded video assets in the cloud even when running Gemini or local inference.
+2. **Amazon Transcribe (`TranscribeService`)**:
+   - Runs asynchronous transcription jobs directly against audio stored in Amazon S3.
+   - Supports multi-language identification and targeted recognition across **English (`en-US`, `en-IN`)**, **Hindi (`hi-IN`)**, and **Tamil (`ta-IN`)**, returning precise start/end timestamps used for interactive video seeking.
+3. **Amazon Bedrock (`VisionService`, `RecipeAgentService`, `RecipeAdaptationService`)**:
+   - **Multimodal Frame Vision**: Sends sampled JPEG frames to a Bedrock vision model (`BEDROCK_VISION_MODEL_ID`) to extract physical cooking actions, visible ingredients, and visual doneness cues.
+   - **Strands Agents Synthesis & Adaptation**: Uses `BedrockModel` (`BEDROCK_AGENT_MODEL_ID`) inside the **Strands Agents SDK** with custom `@tool` functions (`get_observed_ingredients`, `get_cooking_actions`, `get_timestamped_transcript`) to synthesize the original `RecipeSchema` JSON without inventing missing quantities, and to power **"Cook It Your Way"** recipe adaptation.
+
+---
+
+## Architecture & Pipeline
+
+1. **Video Input (`POST /api/upload` or `POST /api/upload-youtube`)**: Accepts an MP4 upload or YouTube URL, stores the video locally for frame/audio extraction, and uploads it to **Amazon S3** when AWS credentials are configured.
 2. **Media Extraction (`FFmpeg` + `OpenCV`)**: Extracts a 16kHz mono WAV audio track via FFmpeg (`imageio-ffmpeg` fallback included) and samples representative JPEG frames via OpenCV.
-3. **Speech Recognition (`Amazon Transcribe` or `faster-whisper`)**:
-   - **AWS mode**: Uploads `audio.wav` to S3 and runs an Amazon Transcribe job (`en-US`, `en-IN`, `hi-IN`).
-   - **Gemini / Local mode**: Transcribes `audio.wav` locally using `faster-whisper`.
-4. **Visual Frame Analysis (`Amazon Bedrock`, `Google Gemini`, or `Ollama`)**: Sends sampled frames in batches to a multimodal vision model to identify physical cooking actions, visible ingredients, and visual cooking cues (texture, colour, sizzling, browning).
-5. **Multimodal Synthesis (`Strands Agents`)**: A Strands Agent equipped with custom `@tool` functions (`get_observed_ingredients`, `get_cooking_actions`, `get_timestamped_transcript`) combines the timestamped transcript and visual observations into validated `RecipeSchema` JSON—never inventing missing quantities, temperatures, or durations.
-6. **Frontend (`React + Vite + Tailwind CSS`)**: Midnight Navy & Glacier Blue UI featuring drag-and-drop MP4 upload, video preview, live pipeline progress, clickable timestamped transcript & visual cues, structured recipe view, uncertainty callouts, and JSON export.
+3. **Speech Recognition (`Amazon Transcribe` or `faster-whisper`)**: Produces timestamped transcript segments in English, Hindi, or Tamil.
+4. **Visual Frame Analysis (`Amazon Bedrock`, `Google Gemini`, or `Ollama`)**: Extracts physical actions, visible ingredients, and visual cooking cues per frame.
+5. **Multimodal Synthesis (`Strands Agents`)**: Combines transcript and visual evidence into validated `RecipeSchema` JSON—explicitly flagging uncertain quantities or durations.
+6. **Personalization & Validation (`RecipeAdaptationService` + `RecipeValidationService`)**: Adapts the extracted recipe to user preferences, generates a change summary, validates dietary/safety rules, and persists both original and personalized versions in SQLite.
 
 ---
 
@@ -25,7 +53,7 @@ Every uploaded video is processed dynamically—never from hardcoded or static r
 |---|---|
 | `DEMO_MODE=false` | Strictly enforces the **AWS** pipeline (S3 + Amazon Transcribe + Amazon Bedrock + Strands Agent). Fails with HTTP `503` if AWS credentials are missing. |
 | `AI_PROVIDER=auto` *(default)* | Uses **AWS** if AWS credentials are present → else **Gemini** if `GEMINI_API_KEY` is set → else **Local** (`faster-whisper` + Ollama). |
-| `AI_PROVIDER=gemini` | Uses `faster-whisper` + **Google Gemini** (`GEMINI_MODEL`) for frame vision and Strands Agent synthesis (still uploads to S3 if AWS S3 credentials are configured). |
+| `AI_PROVIDER=gemini` | Uses `faster-whisper` + **Google Gemini** (`GEMINI_MODEL`) for frame vision, Strands Agent synthesis, and recipe adaptation (still uploads to S3 if AWS S3 credentials are configured). |
 | `AI_PROVIDER=local` | Uses `faster-whisper` + local **Ollama** (`OLLAMA_BASE_URL`). Fails explicitly at the unavailable stage if no vision model is reachable. |
 
 ---
@@ -66,8 +94,8 @@ Key variables in `.env`:
 | `BEDROCK_VISION_MODEL_ID` | Bedrock multimodal model for frame analysis | `anthropic.claude-3-5-sonnet-20241022-v2:0` |
 | `BEDROCK_AGENT_MODEL_ID` | Bedrock model used by Strands Agent | `anthropic.claude-3-5-sonnet-20241022-v2:0` |
 | `GEMINI_API_KEY` | Google Gemini API key | _(empty)_ |
-| `GEMINI_MODEL` | Gemini model for vision & Strands Agent | `gemini-2.5-flash` |
-| `LOCAL_WHISPER_MODEL` | Local `faster-whisper` model size | `base` |
+| `GEMINI_MODEL` | Gemini model for vision, synthesis & adaptation | `gemini-2.5-flash` |
+| `LOCAL_WHISPER_MODEL` | Local `faster-whisper` model size (`base`, `small`, `medium`) | `base` |
 | `OLLAMA_BASE_URL` | Local Ollama server URL | `http://localhost:11434` |
 | `CORS_ORIGINS` | Comma-separated allowed frontend origins | `http://localhost:5173,http://127.0.0.1:5173` |
 
@@ -108,6 +136,8 @@ From `frontend/`:
 
 ```bash
 npm run dev
+# Or expose on your local network for mobile testing:
+npm run dev -- --host 0.0.0.0
 ```
 
 Open `http://localhost:5173` in your browser.
@@ -130,9 +160,14 @@ pytest tests -v
 |---|---|---|
 | `GET` | `/api/health` | Returns service health, active pipeline `mode` (`aws`, `gemini`, or `local`), and config flags |
 | `POST` | `/api/upload` | Accepts `multipart/form-data` MP4 video, uploads to S3 (when configured), returns `video_id` |
-| `POST` | `/api/process/{video_id}` | Queues asynchronous processing pipeline and returns immediately |
+| `POST` | `/api/upload-youtube` | Imports a YouTube video/Shorts URL via `yt-dlp`, uploads to S3 (when configured), returns `video_id` |
+| `GET` | `/api/video/{video_id}` | Streams the imported/uploaded MP4 video for preview and timestamp seeking |
+| `POST` | `/api/process/{video_id}` | Queues asynchronous processing pipeline (with optional `preferences` and `language`) |
 | `GET` | `/api/status/{video_id}` | Returns current `stage`, `progress` (`0-100`), `status`, `frames_extracted`, `transcript_count`, and `error` |
-| `GET` | `/api/result/{video_id}` | Returns structured `recipe` JSON, timestamped `transcript`, and `visual_observations` |
+| `GET` | `/api/result/{video_id}` | Returns structured `recipe`, optional `personalized` recipe, `transcript`, and `visual_observations` |
+| `GET` | `/api/preferences` | Returns saved default `CookingPreferences` for the current user (`X-User-Id`) |
+| `PUT` | `/api/preferences` | Saves default `CookingPreferences` for the current user (`X-User-Id`) |
+| `POST` | `/api/personalize/{video_id}` | Adapts and validates a completed recipe using `CookingPreferences` |
 
 ---
 
@@ -143,10 +178,4 @@ Attach a policy allowing:
 - `transcribe:StartTranscriptionJob`, `transcribe:GetTranscriptionJob`
 - `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` on your Bedrock vision and agent model ARNs
 
----
-
-## Known Limitations
-
-- **In-memory job store**: Job state is stored in memory for MVP simplicity; restarting the backend clears active/completed job records.
-- **Video duration & frame cap**: Very long videos may exceed default Transcribe polling timeouts (`300s`) or the frame sampling budget (`MAX_FRAMES=16`).
-- **Local mode requirements**: Running without AWS or Gemini requires a local Ollama server with a vision-capable model installed; if unavailable, the pipeline stops at `analyzing_frames` with an explicit error rather than fabricating output.
+> **Note:** If your AWS account is part of an AWS Organization, ensure no Service Control Policy (SCP) explicitly denies `transcribe:*` or `bedrock:*` in your chosen `AWS_REGION`.
