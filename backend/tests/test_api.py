@@ -14,6 +14,8 @@ from app.transcribe_service import TranscribeService
 def test_health_endpoint_local_fallback_mode(tmp_path: Path) -> None:
     settings = Settings(
         demo_mode="auto",
+        ai_provider="local",
+        gemini_api_key="",
         aws_access_key_id="",
         aws_secret_access_key="",
         temp_dir=str(tmp_path),
@@ -50,6 +52,8 @@ def test_demo_mode_false_enforces_aws_credentials(tmp_path: Path) -> None:
 def test_local_pipeline_never_returns_hardcoded_recipe_on_unavailable_vision(tmp_path: Path) -> None:
     settings = Settings(
         demo_mode="auto",
+        ai_provider="local",
+        gemini_api_key="",
         aws_access_key_id="",
         aws_secret_access_key="",
         ollama_base_url="http://127.0.0.1:59999",  # unreachable
@@ -183,6 +187,81 @@ def test_aws_pipeline_end_to_end_with_mocked_aws_services(tmp_path: Path) -> Non
         result_res = client.get(f"/api/result/{video_id}")
         assert result_res.status_code == 200
         assert result_res.json()["recipe"]["recipe_name"] == "Gajar Ka Halwa"
+
+
+def test_gemini_pipeline_mode_with_mocked_gemini(tmp_path: Path) -> None:
+    settings = Settings(
+        demo_mode="auto",
+        ai_provider="gemini",
+        gemini_api_key="test-gemini-key",
+        gemini_model="gemini-2.5-flash",
+        aws_access_key_id="",
+        aws_secret_access_key="",
+        temp_dir=str(tmp_path),
+    )
+    app = create_app(settings)
+
+    mock_transcript = [
+        TranscriptSegment(
+            start_time="00:00",
+            end_time="00:05",
+            start_seconds=0.0,
+            end_seconds=5.0,
+            text="Cook grated carrots with ghee and milk.",
+        )
+    ]
+    mock_visual = [
+        VisualObservation(
+            timestamp="00:02",
+            timestamp_seconds=2.0,
+            frame_index=0,
+            action="Simmering grated carrots in milk",
+            ingredients_visible=["grated carrots", "milk"],
+            visual_state="Carrots softening as milk reduces",
+            confidence="high",
+        )
+    ]
+    mock_recipe = RecipeSchema(
+        recipe_name="Gajar Ka Halwa",
+        description="Slow-cooked carrot halwa.",
+        ingredients=["Grated carrots", "Milk", "Ghee"],
+        preparation_time="Unknown from video",
+        cooking_time="Unknown from video",
+        instructions=[
+            RecipeInstruction(
+                step=1,
+                timestamp="00:00 - 00:05",
+                instruction="Simmer grated carrots with ghee and milk.",
+                visual_cue="Carrots soften as milk reduces.",
+                ingredients_used=["Grated carrots", "Milk", "Ghee"],
+                confidence="high",
+            )
+        ],
+        uncertain_details=["Exact quantities not stated."],
+    )
+
+    with (
+        patch("app.pipeline.extract_audio_wav", return_value=tmp_path / "audio.wav"),
+        patch("app.pipeline.extract_representative_frames", return_value=[MagicMock()]),
+        patch("app.pipeline.LocalWhisperService") as mock_whisper_cls,
+        patch("app.pipeline.GeminiVisionService") as mock_gvision_cls,
+        patch("app.pipeline.GeminiRecipeAgentService") as mock_gagent_cls,
+        TestClient(app) as client,
+    ):
+        mock_whisper_cls.return_value.transcribe.return_value = mock_transcript
+        mock_gvision_cls.return_value.analyze_frames.return_value = mock_visual
+        mock_gagent_cls.return_value.generate_recipe.return_value = mock_recipe
+
+        up = client.post("/api/upload", files={"file": ("halwa.mp4", b"bytes", "video/mp4")})
+        assert up.status_code == 200
+        assert up.json()["mode"] == "gemini"
+        vid = up.json()["video_id"]
+
+        client.post(f"/api/process/{vid}")
+        res = client.get(f"/api/result/{vid}")
+        assert res.status_code == 200
+        assert res.json()["mode"] == "gemini"
+        assert res.json()["recipe"]["recipe_name"] == "Gajar Ka Halwa"
 
 
 def test_transcribe_payload_parser() -> None:

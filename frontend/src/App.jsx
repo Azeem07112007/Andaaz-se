@@ -138,7 +138,9 @@ export default function App() {
                 <span className="w-1.5 h-1.5 rounded-full bg-glacier" />
                 {modeInfo.mode === 'aws'
                   ? `AWS · ${modeInfo.aws_region}`
-                  : 'Local Processing'}
+                  : modeInfo.mode === 'gemini'
+                    ? 'Gemini AI Mode'
+                    : 'Local Processing'}
               </span>
             )}
             <button

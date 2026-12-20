@@ -18,7 +18,7 @@ class JobRecord:
     video_id: str
     filename: str
     local_video_path: Path
-    mode: Literal["aws", "local"]
+    mode: Literal["aws", "gemini", "local"]
     s3_bucket: Optional[str] = None
     s3_key: Optional[str] = None
     s3_uri: Optional[str] = None

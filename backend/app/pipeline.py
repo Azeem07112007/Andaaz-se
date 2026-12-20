@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.agent_service import RecipeAgentService
 from app.config import Settings
+from app.gemini_services import GeminiRecipeAgentService, GeminiVisionService
 from app.local_services import (
     LocalOllamaVisionService,
     LocalRecipeAgentService,
@@ -37,6 +38,8 @@ async def run_processing_pipeline(
     try:
         if job.mode == "aws":
             await _run_aws_pipeline(video_id, job_store, settings)
+        elif job.mode == "gemini":
+            await _run_gemini_pipeline(video_id, job_store, settings)
         else:
             await _run_local_pipeline(video_id, job_store, settings)
     except Exception as exc:
@@ -300,3 +303,106 @@ async def _run_local_pipeline(
         recipe=recipe,
     )
     logger.info("[%s] [LOCAL] Pipeline completed: recipe='%s'", video_id, recipe.recipe_name)
+
+
+async def _run_gemini_pipeline(
+    video_id: str,
+    job_store: JobStore,
+    settings: Settings,
+) -> None:
+    """Run FFmpeg + OpenCV + local Whisper + Gemini Vision + Strands Agent (Gemini)."""
+    job = job_store.get(video_id)
+    if not job:
+        return
+
+    if not settings.gemini_api_key.strip():
+        raise RuntimeError(
+            "AI_PROVIDER=gemini requires GEMINI_API_KEY to be set in .env."
+        )
+
+    work_dir: Path = settings.temp_path / video_id
+    frames_dir = work_dir / "frames"
+    audio_path = work_dir / "audio.wav"
+
+    # Stage 1: FFmpeg audio extraction & OpenCV frame extraction
+    logger.info("[%s] [GEMINI] Stage 1: Extracting audio (FFmpeg) and frames (OpenCV)", video_id)
+    job_store.update(
+        video_id,
+        status="processing",
+        stage="extracting_media",
+        progress=25,
+        message="Extracting audio (FFmpeg) and representative video frames (OpenCV)...",
+    )
+    extracted_audio = await asyncio.to_thread(extract_audio_wav, job.local_video_path, audio_path)
+    frames = await asyncio.to_thread(
+        extract_representative_frames,
+        job.local_video_path,
+        frames_dir,
+        settings.frame_interval_seconds,
+        settings.max_frames,
+    )
+    job_store.update(video_id, frames_extracted=len(frames))
+    logger.info("[%s] [GEMINI] Extracted %d frames; audio=%s", video_id, len(frames), extracted_audio)
+
+    # Stage 2: Local Whisper speech recognition
+    transcript: list[TranscriptSegment] = []
+    if extracted_audio is not None:
+        logger.info("[%s] [GEMINI] Stage 2: Running faster-whisper transcription", video_id)
+        job_store.update(
+            video_id,
+            status="processing",
+            stage="transcribing",
+            progress=45,
+            message="Transcribing speech with faster-whisper...",
+        )
+        whisper_service = LocalWhisperService(settings)
+        transcript = await asyncio.to_thread(whisper_service.transcribe, extracted_audio)
+        job_store.update(video_id, transcript=transcript)
+        logger.info("[%s] [GEMINI] faster-whisper returned %d segments", video_id, len(transcript))
+    else:
+        job_store.update(
+            video_id,
+            status="processing",
+            stage="transcribing",
+            progress=45,
+            message="No audio stream detected; proceeding to Gemini visual analysis...",
+        )
+
+    # Stage 3: Gemini Vision frame analysis
+    logger.info("[%s] [GEMINI] Stage 3: Analyzing %d frames with Gemini (%s)", video_id, len(frames), settings.gemini_model)
+    job_store.update(
+        video_id,
+        status="processing",
+        stage="analyzing_frames",
+        progress=70,
+        message=f"Analyzing {len(frames)} frames with Gemini ({settings.gemini_model})...",
+    )
+    gemini_vision = GeminiVisionService(settings)
+    visual_observations = await asyncio.to_thread(gemini_vision.analyze_frames, frames)
+    job_store.update(video_id, visual_observations=visual_observations)
+    logger.info("[%s] [GEMINI] Vision returned %d observations", video_id, len(visual_observations))
+
+    # Stage 4: Strands Agent synthesis using Gemini
+    logger.info("[%s] [GEMINI] Stage 4: Synthesizing recipe with Strands Agent (%s)", video_id, settings.gemini_model)
+    job_store.update(
+        video_id,
+        status="processing",
+        stage="synthesizing_recipe",
+        progress=88,
+        message="Synthesizing structured recipe with Strands Agent (Gemini)...",
+    )
+    gemini_agent = GeminiRecipeAgentService(settings)
+    recipe = await asyncio.to_thread(gemini_agent.generate_recipe, transcript, visual_observations)
+
+    job_store.update(
+        video_id,
+        status="completed",
+        stage="completed",
+        progress=100,
+        message=f"Recipe generation complete (Gemini {settings.gemini_model} + Strands Agent).",
+        notice=f"GEMINI MODE: Processed using FFmpeg, OpenCV, faster-whisper, and Google Gemini ({settings.gemini_model}) with Strands Agents.",
+        transcript=transcript,
+        visual_observations=visual_observations,
+        recipe=recipe,
+    )
+    logger.info("[%s] [GEMINI] Pipeline completed: recipe='%s'", video_id, recipe.recipe_name)

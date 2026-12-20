@@ -112,8 +112,8 @@ class VisionService:
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE | re.MULTILINE)
         match = re.search(r"\[.*\]", cleaned, flags=re.DOTALL)
         if not match:
-            raise ValueError(f"Bedrock vision response did not contain a JSON array: {raw_text[:300]}")
-        data = json.loads(match.group(0))
+            raise ValueError(f"Vision response did not contain a JSON array: {raw_text[:300]}")
+        data = json.loads(match.group(0), strict=False)
         if not isinstance(data, list):
-            raise ValueError("Parsed Bedrock vision JSON is not a list.")
+            raise ValueError("Parsed vision JSON is not a list.")
         return data

@@ -1,0 +1,29 @@
+# Secrets & environment files (never commit .env!)
+.env
+.env.*
+!.env.example
+
+# Uploaded videos, extracted audio, and frames
+tmp/
+backend/tmp/
+
+# Python virtual environments & caches
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+*.log
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

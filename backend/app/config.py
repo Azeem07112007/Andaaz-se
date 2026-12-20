@@ -31,7 +31,12 @@ class Settings(BaseSettings):
     bedrock_vision_model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
     bedrock_agent_model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
 
-    # Local fallback configuration (used when AWS credentials are unavailable and DEMO_MODE=auto)
+    # Google Gemini API (used when AI_PROVIDER=gemini or as cloud fallback when AWS is not active)
+    ai_provider: Literal["auto", "aws", "gemini", "local"] = "auto"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+
+    # Local fallback configuration (used when AWS & Gemini are unavailable)
     local_whisper_model: str = "base"
     ollama_base_url: str = "http://localhost:11434"
     ollama_vision_model: str = ""
@@ -68,13 +73,26 @@ class Settings(BaseSettings):
         except Exception:
             return False
 
+    def resolve_pipeline_mode(self) -> Literal["aws", "gemini", "local"]:
+        """Determine which AI pipeline provider to use."""
+        if self.demo_mode == "false":
+            return "aws"
+        if self.ai_provider == "aws":
+            return "aws"
+        if self.ai_provider == "gemini":
+            return "gemini"
+        if self.ai_provider == "local":
+            return "local"
+        # auto: prefer AWS if credentials exist, else Gemini if API key exists, else local
+        if self.has_aws_credentials():
+            return "aws"
+        if self.gemini_api_key.strip():
+            return "gemini"
+        return "local"
+
     def use_aws_pipeline(self) -> bool:
         """Return True if AWS services should be used for processing."""
-        if self.demo_mode == "false":
-            return True
-        if self.demo_mode == "true":
-            return False
-        return self.has_aws_credentials()
+        return self.resolve_pipeline_mode() == "aws"
 
     def build_boto3_session(self) -> boto3.Session:
         """Create a boto3 Session using configured environment credentials."""

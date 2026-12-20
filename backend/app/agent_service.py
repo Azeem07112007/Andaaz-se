@@ -111,5 +111,14 @@ class RecipeAgentService:
         match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
         if not match:
             raise ValueError(f"Strands Agent output did not contain a valid JSON object: {raw_text[:300]}")
-        data = json.loads(match.group(0))
+        data = json.loads(match.group(0), strict=False)
+        for idx, step in enumerate(data.get("instructions", []), start=1):
+            if isinstance(step, dict):
+                step.setdefault("step", idx)
+                if not step.get("visual_cue"):
+                    step["visual_cue"] = str(
+                        step.get("visual_cues") or step.get("visual_state") or ""
+                    )
+                conf = str(step.get("confidence", "medium")).lower()
+                step["confidence"] = conf if conf in {"high", "medium", "low"} else "medium"
         return RecipeSchema.model_validate(data)

@@ -47,7 +47,9 @@ export default function LandingHero({ onGetStarted, modeInfo }) {
                 <span className="w-2 h-2 rounded-full bg-glacier animate-pulse" />
                 {modeInfo.mode === 'aws'
                   ? `Live AWS Pipeline (${modeInfo.aws_region})`
-                  : 'Local Multimodal Fallback Active'}
+                  : modeInfo.mode === 'gemini'
+                    ? 'Gemini Multimodal Pipeline Active'
+                    : 'Local Multimodal Fallback Active'}
               </span>
             )}
           </div>

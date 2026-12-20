@@ -31,9 +31,9 @@ class RecipeInstruction(BaseModel):
     """Single step in the generated structured recipe."""
 
     step: int
-    timestamp: str
+    timestamp: str = ""
     instruction: str
-    visual_cue: str
+    visual_cue: str = ""
     ingredients_used: list[str] = Field(default_factory=list)
     confidence: Literal["high", "medium", "low"] = "medium"
 
@@ -42,10 +42,10 @@ class RecipeSchema(BaseModel):
     """Required structured recipe JSON output from the Strands Agent."""
 
     recipe_name: str
-    description: str
+    description: str = ""
     ingredients: list[str] = Field(default_factory=list)
-    preparation_time: str
-    cooking_time: str
+    preparation_time: str = "Unknown from video"
+    cooking_time: str = "Unknown from video"
     instructions: list[RecipeInstruction] = Field(default_factory=list)
     uncertain_details: list[str] = Field(default_factory=list)
 
@@ -56,7 +56,7 @@ class UploadResponse(BaseModel):
     video_id: str
     filename: str
     s3_uri: Optional[str] = None
-    mode: Literal["aws", "local"]
+    mode: Literal["aws", "gemini", "local"]
     message: str
 
 
@@ -65,7 +65,7 @@ class ProcessStartResponse(BaseModel):
 
     video_id: str
     status: str
-    mode: Literal["aws", "local"]
+    mode: Literal["aws", "gemini", "local"]
     message: str
 
 
@@ -77,7 +77,7 @@ class ProcessingStatusResponse(BaseModel):
     stage: str
     progress: int = Field(ge=0, le=100)
     message: str
-    mode: Literal["aws", "local"]
+    mode: Literal["aws", "gemini", "local"]
     error: Optional[str] = None
     transcript_count: int = 0
     frames_extracted: int = 0
@@ -88,7 +88,7 @@ class ResultResponse(BaseModel):
 
     video_id: str
     status: str
-    mode: Literal["aws", "local"]
+    mode: Literal["aws", "gemini", "local"]
     notice: Optional[str] = None
     transcript: list[TranscriptSegment] = Field(default_factory=list)
     visual_observations: list[VisualObservation] = Field(default_factory=list)

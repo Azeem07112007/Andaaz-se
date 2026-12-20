@@ -47,13 +47,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
-        use_aws = app_settings.use_aws_pipeline()
+        mode = app_settings.resolve_pipeline_mode()
         has_creds = app_settings.has_aws_credentials()
         return {
             "status": "ok",
-            "mode": "aws" if use_aws else "local",
+            "mode": mode,
+            "ai_provider": app_settings.ai_provider,
             "demo_mode_setting": app_settings.demo_mode,
             "aws_credentials_detected": has_creds,
+            "gemini_configured": bool(app_settings.gemini_api_key.strip()),
             "aws_region": app_settings.aws_region,
         }
 
@@ -67,7 +69,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }:
             raise HTTPException(status_code=400, detail="Only MP4 cooking videos are supported.")
 
-        use_aws = app_settings.use_aws_pipeline()
+        mode = app_settings.resolve_pipeline_mode()
+        use_s3 = app_settings.has_aws_credentials() and bool(app_settings.s3_bucket_name.strip())
         if app_settings.demo_mode == "false" and not app_settings.has_aws_credentials():
             raise HTTPException(
                 status_code=503,
@@ -100,11 +103,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if total_written == 0:
             raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
 
-        mode = "aws" if use_aws else "local"
         s3_key: str | None = None
         s3_uri: str | None = None
 
-        if use_aws:
+        if use_s3:
             s3_service = S3StorageService(app_settings)
             try:
                 s3_key, s3_uri = await asyncio.to_thread(
@@ -115,7 +117,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             except RuntimeError as exc:
                 logger.error("[%s] S3 upload failed: %s", video_id, exc)
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
+                if mode == "aws":
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                logger.warning("[%s] Continuing without S3 because mode=%s", video_id, mode)
 
         job_store.create(
             JobRecord(
@@ -123,18 +127,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 filename=filename,
                 local_video_path=local_video_path,
                 mode=mode,
-                s3_bucket=app_settings.s3_bucket_name if use_aws else None,
+                s3_bucket=app_settings.s3_bucket_name if s3_uri else None,
                 s3_key=s3_key,
                 s3_uri=s3_uri,
             )
         )
         logger.info("[%s] Uploaded '%s' (%d bytes) in mode=%s", video_id, filename, total_written, mode)
 
-        msg = (
-            f"Video uploaded to Amazon S3 ({s3_uri})."
-            if use_aws
-            else "Video uploaded for local multimodal processing (AWS credentials not detected)."
-        )
+        if s3_uri:
+            msg = f"Video uploaded to Amazon S3 ({s3_uri}) for {mode.upper()} pipeline."
+        elif mode == "gemini":
+            msg = f"Video uploaded for Gemini ({app_settings.gemini_model}) multimodal processing."
+        else:
+            msg = "Video uploaded for local multimodal processing (AWS credentials not detected)."
         return UploadResponse(
             video_id=video_id,
             filename=filename,
