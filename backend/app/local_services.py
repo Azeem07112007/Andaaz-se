@@ -40,7 +40,7 @@ class LocalWhisperService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def transcribe(self, audio_path: Path) -> list[TranscriptSegment]:
+    def transcribe(self, audio_path: Path, language: str = "auto") -> list[TranscriptSegment]:
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:
@@ -49,7 +49,7 @@ class LocalWhisperService:
             ) from exc
 
         model_name = self.settings.local_whisper_model
-        logger.info("Loading local faster-whisper model '%s' on CPU...", model_name)
+        logger.info("Loading local faster-whisper model '%s' on CPU (language=%s)...", model_name, language)
         try:
             import wave
             import numpy as np
@@ -59,7 +59,10 @@ class LocalWhisperService:
             audio_np = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
             model = WhisperModel(model_name, device="cpu", compute_type="int8")
-            segments_iter, info = model.transcribe(audio_np, beam_size=5)
+            transcribe_kwargs: dict[str, Any] = {"beam_size": 5}
+            if language in {"en", "hi", "ta"}:
+                transcribe_kwargs["language"] = language
+            segments_iter, info = model.transcribe(audio_np, **transcribe_kwargs)
             logger.info(
                 "Local Whisper detected language=%s (prob=%.2f)",
                 getattr(info, "language", "unknown"),

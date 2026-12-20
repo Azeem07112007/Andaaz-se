@@ -24,18 +24,25 @@ class TranscribeService:
         job_name: str,
         media_s3_uri: str,
         media_format: str = "wav",
+        language: str = "auto",
         poll_interval: float = 3.0,
         timeout_seconds: float = 300.0,
     ) -> list[TranscriptSegment]:
         """Start an Amazon Transcribe job, wait for completion, and return timestamped segments."""
+        lang_map = {"en": "en-IN", "hi": "hi-IN", "ta": "ta-IN"}
+        job_kwargs: dict[str, Any] = {
+            "TranscriptionJobName": job_name,
+            "Media": {"MediaFileUri": media_s3_uri},
+            "MediaFormat": media_format,
+        }
+        if language in lang_map:
+            job_kwargs["LanguageCode"] = lang_map[language]
+        else:
+            job_kwargs["IdentifyLanguage"] = True
+            job_kwargs["LanguageOptions"] = ["en-US", "en-IN", "hi-IN", "ta-IN"]
+
         try:
-            self.client.start_transcription_job(
-                TranscriptionJobName=job_name,
-                Media={"MediaFileUri": media_s3_uri},
-                MediaFormat=media_format,
-                IdentifyLanguage=True,
-                LanguageOptions=["en-US", "en-IN", "hi-IN"],
-            )
+            self.client.start_transcription_job(**job_kwargs)
         except (BotoCoreError, ClientError) as exc:
             raise RuntimeError(f"Failed to start Amazon Transcribe job '{job_name}': {exc}") from exc
 

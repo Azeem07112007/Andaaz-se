@@ -7,8 +7,15 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.models import RecipeInstruction, RecipeSchema, TranscriptSegment, VisualObservation
+from app.models import (
+    CookingPreferences,
+    RecipeInstruction,
+    RecipeSchema,
+    TranscriptSegment,
+    VisualObservation,
+)
 from app.transcribe_service import TranscribeService
+from app.validation_service import RecipeValidationService
 
 
 def test_health_endpoint_local_fallback_mode(tmp_path: Path) -> None:
@@ -278,3 +285,247 @@ def test_transcribe_payload_parser() -> None:
     assert segments[0].start_time == "00:00"
     assert segments[0].end_time == "00:04"
     assert segments[0].text == "Heat two spoons of oil."
+
+
+
+def test_user_preferences_persistence_per_user(tmp_path: Path) -> None:
+    settings = Settings(demo_mode="auto", ai_provider="local", temp_dir=str(tmp_path))
+    app = create_app(settings)
+    client = TestClient(app)
+
+    # Default preferences for new user
+    res_default = client.get("/api/preferences", headers={"X-User-Id": "chef-a"})
+    assert res_default.status_code == 200
+    assert res_default.json()["servings"] == 2
+    assert res_default.json()["spice_level"] == "Medium"
+
+    # Save custom profile for chef-a
+    custom = {
+        "servings": 5,
+        "spice_level": "Spicy",
+        "oil_preference": "Less",
+        "salt_preference": "Low",
+        "taste_preference": "Tangy",
+        "dietary_preference": "Vegetarian",
+        "additional_instructions": "Use minimal red chili powder.",
+    }
+    put_res = client.put("/api/preferences", json=custom, headers={"X-User-Id": "chef-a"})
+    assert put_res.status_code == 200
+    assert put_res.json()["servings"] == 5
+
+    # Reloaded for chef-a, untouched for chef-b
+    assert client.get("/api/preferences", headers={"X-User-Id": "chef-a"}).json()["spice_level"] == "Spicy"
+    assert client.get("/api/preferences", headers={"X-User-Id": "chef-b"}).json()["spice_level"] == "Medium"
+
+
+def test_personalize_multiple_servings_and_spice_without_overwriting_profile(tmp_path: Path) -> None:
+    settings = Settings(
+        demo_mode="auto",
+        ai_provider="gemini",
+        gemini_api_key="test-key",
+        aws_access_key_id="",
+        aws_secret_access_key="",
+        temp_dir=str(tmp_path),
+    )
+    app = create_app(settings)
+
+    original_recipe = RecipeSchema(
+        recipe_name="Paneer Tikka Masala",
+        description="Rich spiced paneer curry.",
+        ingredients=["200g Paneer", "2 tbsp Oil", "1 tsp Red chili powder", "Salt (amount not specified)"],
+        preparation_time="15 minutes",
+        cooking_time="20 minutes",
+        instructions=[
+            RecipeInstruction(
+                step=1,
+                timestamp="00:05",
+                instruction="Saute paneer cubes in oil for 5 minutes until golden.",
+                visual_cue="Light golden crust on paneer.",
+                ingredients_used=["200g Paneer", "2 tbsp Oil"],
+                confidence="high",
+            )
+        ],
+        uncertain_details=["Exact salt quantity not stated."],
+    )
+
+    def fake_gemini_adapt(self: object, prompt: str) -> str:
+        # Echo back scaling/spice based on the actual prompt passed
+        import json as _json
+        is_six = '"servings": 6' in prompt
+        is_mild = '"spice_level": "Very Mild"' in prompt
+        servings_label = "6 servings" if is_six else "4 servings"
+        spice_note = "1/4 tsp Red chili powder (reduced for Very Mild)" if is_mild else "2 tsp Red chili powder (Extra Spicy)"
+        payload = {
+            "base_servings_assumed": "2 servings (estimated from video)",
+            "adapted_recipe": {
+                "recipe_name": "Paneer Tikka Masala",
+                "description": f"Adapted for {servings_label}.",
+                "ingredients": [
+                    f"{'600g' if is_six else '400g'} Paneer",
+                    f"{'3 tbsp' if is_six else '2 tbsp'} Oil (adjusted for Less oil)",
+                    spice_note,
+                    "Salt (estimated, reduced for Low salt preference)",
+                ],
+                "preparation_time": "15 minutes",
+                "cooking_time": "20 minutes",
+                "instructions": [
+                    {
+                        "step": 1,
+                        "timestamp": "00:05",
+                        "instruction": "Saute paneer cubes in oil for 5 minutes until golden.",
+                        "visual_cue": "Light golden crust on paneer.",
+                        "ingredients_used": ["Paneer", "Oil"],
+                        "confidence": "high",
+                    }
+                ],
+                "uncertain_details": ["Salt scaled as an estimate since original quantity was unspecified."],
+            },
+            "changes_summary": [
+                {
+                    "category": "servings",
+                    "title": f"Scaled ingredients for {servings_label}",
+                    "detail": "Increased paneer proportionally while keeping cooking time unchanged.",
+                },
+                {
+                    "category": "spice",
+                    "title": "Adjusted chili level",
+                    "detail": spice_note,
+                },
+            ],
+        }
+        return _json.dumps(payload)
+
+    with (
+        patch("app.pipeline.extract_audio_wav", return_value=None),
+        patch("app.pipeline.extract_representative_frames", return_value=[MagicMock()]),
+        patch("app.pipeline.GeminiVisionService") as mock_gvision_cls,
+        patch("app.pipeline.GeminiRecipeAgentService") as mock_gagent_cls,
+        patch("app.adaptation_service.RecipeAdaptationService._run_gemini", fake_gemini_adapt),
+        TestClient(app) as client,
+    ):
+        mock_gvision_cls.return_value.analyze_frames.return_value = []
+        mock_gagent_cls.return_value.generate_recipe.return_value = original_recipe
+
+        # Save default profile with 2 servings & Medium spice
+        client.put(
+            "/api/preferences",
+            json=CookingPreferences(servings=2, spice_level="Medium").model_dump(),
+            headers={"X-User-Id": "user-1"},
+        )
+
+        up = client.post(
+            "/api/upload",
+            files={"file": ("paneer.mp4", b"video-bytes", "video/mp4")},
+            headers={"X-User-Id": "user-1"},
+        )
+        vid = up.json()["video_id"]
+
+        # Process with per-video 6 servings & Very Mild spice (save_as_default=False)
+        client.post(
+            f"/api/process/{vid}",
+            json={
+                "preferences": CookingPreferences(
+                    servings=6,
+                    spice_level="Very Mild",
+                    oil_preference="Less",
+                    salt_preference="Low",
+                ).model_dump(),
+                "save_as_default": False,
+            },
+            headers={"X-User-Id": "user-1"},
+        )
+
+        res = client.get(f"/api/result/{vid}", headers={"X-User-Id": "user-1"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["recipe"]["recipe_name"] == "Paneer Tikka Masala"
+        assert body["personalized"]["preferences"]["servings"] == 6
+        assert "600g Paneer" in body["personalized"]["adapted_recipe"]["ingredients"]
+        assert body["personalized"]["validation"]["passed"] is True
+
+        # Saved default profile must remain 2 servings / Medium
+        saved = client.get("/api/preferences", headers={"X-User-Id": "user-1"}).json()
+        assert saved["servings"] == 2
+        assert saved["spice_level"] == "Medium"
+
+        # Re-personalize on the fly for 4 servings & Extra Spicy
+        re_res = client.post(
+            f"/api/personalize/{vid}",
+            json={
+                "preferences": CookingPreferences(servings=4, spice_level="Extra Spicy").model_dump(),
+                "save_as_default": False,
+            },
+            headers={"X-User-Id": "user-1"},
+        )
+        assert re_res.status_code == 200
+        assert "400g Paneer" in re_res.json()["adapted_recipe"]["ingredients"]
+
+
+def test_validation_catches_non_vegan_and_allows_plant_substitutes() -> None:
+    original = RecipeSchema(
+        recipe_name="Palak Paneer",
+        ingredients=["200g Paneer", "2 tbsp Ghee", "Spinach"],
+        instructions=[RecipeInstruction(step=1, instruction="Cook spinach for 8 minutes.")],
+    )
+    bad_adapted = RecipeSchema(
+        recipe_name="Palak Paneer",
+        ingredients=["200g Paneer", "2 tbsp Ghee", "Spinach"],
+        instructions=[RecipeInstruction(step=1, instruction="Cook spinach for 8 minutes.")],
+    )
+    vegan_prefs = CookingPreferences(servings=2, dietary_preference="Vegan")
+    bad_report = RecipeValidationService.validate(original, bad_adapted, vegan_prefs)
+    assert bad_report.passed is False
+    assert any("Vegan" in w for w in bad_report.warnings)
+
+    good_adapted = RecipeSchema(
+        recipe_name="Palak Tofu (Vegan Palak Paneer)",
+        ingredients=["200g Tofu", "2 tbsp Coconut oil", "Spinach"],
+        instructions=[RecipeInstruction(step=1, instruction="Cook spinach for 8 minutes.")],
+    )
+    good_report = RecipeValidationService.validate(original, good_adapted, vegan_prefs)
+    assert good_report.passed is True
+
+
+
+def test_youtube_upload_endpoint_and_language_option(tmp_path: Path) -> None:
+    settings = Settings(
+        demo_mode="auto",
+        ai_provider="local",
+        aws_access_key_id="",
+        aws_secret_access_key="",
+        temp_dir=str(tmp_path),
+    )
+    app = create_app(settings)
+    client = TestClient(app)
+
+    # Rejects non-YouTube URLs
+    bad_res = client.post("/api/upload-youtube", json={"url": "https://example.com/video.mp4"})
+    assert bad_res.status_code == 400
+
+    # Accepts valid YouTube URL when downloader succeeds
+    fake_mp4 = tmp_path / "sample_recipe.mp4"
+    fake_mp4.write_bytes(b"fake-mp4-content")
+
+    with patch("app.main.download_youtube_video", return_value=(fake_mp4, "Tamil Sambar Recipe")):
+        ok_res = client.post(
+            "/api/upload-youtube",
+            json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+        )
+        assert ok_res.status_code == 200
+        vid = ok_res.json()["video_id"]
+        assert "Tamil Sambar Recipe" in ok_res.json()["message"]
+
+        video_res = client.get(f"/api/video/{vid}")
+        assert video_res.status_code == 200
+
+        # Passing Tamil language hint stores language on the job
+        proc_res = client.post(
+            f"/api/process/{vid}",
+            json={
+                "preferences": CookingPreferences().model_dump(),
+                "save_as_default": False,
+                "language": "ta",
+            },
+        )
+        assert proc_res.status_code == 200
+        assert app.state.job_store.get(vid).language == "ta"
