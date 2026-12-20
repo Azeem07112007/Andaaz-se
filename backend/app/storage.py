@@ -8,7 +8,12 @@ from typing import Literal, Optional
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.config import Settings
-from app.models import RecipeSchema, TranscriptSegment, VisualObservation
+from app.models import (
+    PersonalizedRecipeResult,
+    RecipeSchema,
+    TranscriptSegment,
+    VisualObservation,
+)
 
 
 @dataclass
@@ -19,6 +24,8 @@ class JobRecord:
     filename: str
     local_video_path: Path
     mode: Literal["aws", "gemini", "local"]
+    user_id: str = "default"
+    language: Literal["auto", "en", "hi", "ta"] = "auto"
     s3_bucket: Optional[str] = None
     s3_key: Optional[str] = None
     s3_uri: Optional[str] = None
@@ -32,6 +39,7 @@ class JobRecord:
     transcript: list[TranscriptSegment] = field(default_factory=list)
     visual_observations: list[VisualObservation] = field(default_factory=list)
     recipe: Optional[RecipeSchema] = None
+    personalized: Optional[PersonalizedRecipeResult] = None
 
 
 class JobStore:

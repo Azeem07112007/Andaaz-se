@@ -63,6 +63,10 @@ class Settings(BaseSettings):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    @property
+    def db_path(self) -> Path:
+        return self.temp_path / "andaaz_se.db"
+
     def has_aws_credentials(self) -> bool:
         """Return True if explicit AWS credentials or ambient boto3 credentials are available."""
         if self.aws_access_key_id.strip() and self.aws_secret_access_key.strip():

@@ -4,15 +4,19 @@ import asyncio
 import logging
 from pathlib import Path
 
+from typing import Optional
+
+from app.adaptation_service import RecipeAdaptationService
 from app.agent_service import RecipeAgentService
 from app.config import Settings
+from app.database import DatabaseService
 from app.gemini_services import GeminiRecipeAgentService, GeminiVisionService
 from app.local_services import (
     LocalOllamaVisionService,
     LocalRecipeAgentService,
     LocalWhisperService,
 )
-from app.models import TranscriptSegment
+from app.models import CookingPreferences, PersonalizedRecipeResult, RecipeSchema, TranscriptSegment
 from app.storage import JobStore, S3StorageService
 from app.transcribe_service import TranscribeService
 from app.video_service import extract_audio_wav, extract_representative_frames
@@ -25,6 +29,8 @@ async def run_processing_pipeline(
     video_id: str,
     job_store: JobStore,
     settings: Settings,
+    db: Optional[DatabaseService] = None,
+    preferences: Optional[CookingPreferences] = None,
 ) -> None:
     """Execute the real multimodal recipe generation pipeline in the background."""
     job = job_store.get(video_id)
@@ -37,11 +43,11 @@ async def run_processing_pipeline(
 
     try:
         if job.mode == "aws":
-            await _run_aws_pipeline(video_id, job_store, settings)
+            await _run_aws_pipeline(video_id, job_store, settings, db=db, preferences=preferences)
         elif job.mode == "gemini":
-            await _run_gemini_pipeline(video_id, job_store, settings)
+            await _run_gemini_pipeline(video_id, job_store, settings, db=db, preferences=preferences)
         else:
-            await _run_local_pipeline(video_id, job_store, settings)
+            await _run_local_pipeline(video_id, job_store, settings, db=db, preferences=preferences)
     except Exception as exc:
         latest = job_store.get(video_id)
         if latest:
@@ -64,10 +70,50 @@ async def run_processing_pipeline(
         )
 
 
+async def _finalize_with_optional_adaptation(
+    video_id: str,
+    user_id: str,
+    mode: str,
+    recipe: RecipeSchema,
+    job_store: JobStore,
+    settings: Settings,
+    db: Optional[DatabaseService],
+    preferences: Optional[CookingPreferences],
+) -> Optional[PersonalizedRecipeResult]:
+    """Persist the original recipe and optionally run 'Cook It Your Way' adaptation."""
+    if db is not None:
+        db.save_original_recipe(video_id=video_id, user_id=user_id, recipe=recipe, mode=mode)
+
+    if preferences is None:
+        return None
+
+    logger.info("[%s] Stage 5: Adapting recipe for user '%s' preferences", video_id, user_id)
+    job_store.update(
+        video_id,
+        status="processing",
+        stage="adapting_recipe",
+        progress=94,
+        message="Personalizing recipe for your 'Cook It Your Way' preferences...",
+        recipe=recipe,
+    )
+    adaptation_service = RecipeAdaptationService(settings)
+    personalized = await asyncio.to_thread(
+        adaptation_service.adapt_recipe,
+        recipe,
+        preferences,
+        mode,  # type: ignore[arg-type]
+    )
+    if db is not None:
+        db.save_personalized_recipe(video_id=video_id, user_id=user_id, result=personalized)
+    return personalized
+
+
 async def _run_aws_pipeline(
     video_id: str,
     job_store: JobStore,
     settings: Settings,
+    db: Optional[DatabaseService] = None,
+    preferences: Optional[CookingPreferences] = None,
 ) -> None:
     """Run the live AWS S3 -> FFmpeg/OpenCV -> Transcribe -> Bedrock Vision -> Strands Agent pipeline."""
     job = job_store.get(video_id)
@@ -134,6 +180,7 @@ async def _run_aws_pipeline(
             job_name=f"andaaz-se-{video_id}",
             media_s3_uri=audio_s3_uri,
             media_format="wav",
+            language=job.language,
         )
         job_store.update(video_id, transcript=transcript)
         logger.info("[%s] Amazon Transcribe returned %d segments", video_id, len(transcript))
@@ -172,6 +219,16 @@ async def _run_aws_pipeline(
     )
     agent_service = RecipeAgentService(settings)
     recipe = await asyncio.to_thread(agent_service.generate_recipe, transcript, visual_observations)
+    personalized = await _finalize_with_optional_adaptation(
+        video_id=video_id,
+        user_id=job.user_id,
+        mode=job.mode,
+        recipe=recipe,
+        job_store=job_store,
+        settings=settings,
+        db=db,
+        preferences=preferences,
+    )
 
     job_store.update(
         video_id,
@@ -183,6 +240,7 @@ async def _run_aws_pipeline(
         transcript=transcript,
         visual_observations=visual_observations,
         recipe=recipe,
+        personalized=personalized,
     )
     logger.info("[%s] AWS pipeline completed: recipe='%s'", video_id, recipe.recipe_name)
 
@@ -191,6 +249,8 @@ async def _run_local_pipeline(
     video_id: str,
     job_store: JobStore,
     settings: Settings,
+    db: Optional[DatabaseService] = None,
+    preferences: Optional[CookingPreferences] = None,
 ) -> None:
     """Run genuine local processing fallback (FFmpeg + OpenCV + local Whisper + local Ollama if available).
 
@@ -242,7 +302,7 @@ async def _run_local_pipeline(
             message="Local mode: Transcribing speech with faster-whisper...",
         )
         whisper_service = LocalWhisperService(settings)
-        transcript = await asyncio.to_thread(whisper_service.transcribe, extracted_audio)
+        transcript = await asyncio.to_thread(whisper_service.transcribe, extracted_audio, job.language)
         job_store.update(video_id, transcript=transcript)
         logger.info("[%s] [LOCAL] faster-whisper returned %d segments", video_id, len(transcript))
     else:
@@ -287,6 +347,16 @@ async def _run_local_pipeline(
     )
     local_agent = LocalRecipeAgentService(settings)
     recipe = await asyncio.to_thread(local_agent.generate_recipe, transcript, visual_observations)
+    personalized = await _finalize_with_optional_adaptation(
+        video_id=video_id,
+        user_id=job.user_id,
+        mode=job.mode,
+        recipe=recipe,
+        job_store=job_store,
+        settings=settings,
+        db=db,
+        preferences=preferences,
+    )
 
     job_store.update(
         video_id,
@@ -301,6 +371,7 @@ async def _run_local_pipeline(
         transcript=transcript,
         visual_observations=visual_observations,
         recipe=recipe,
+        personalized=personalized,
     )
     logger.info("[%s] [LOCAL] Pipeline completed: recipe='%s'", video_id, recipe.recipe_name)
 
@@ -309,6 +380,8 @@ async def _run_gemini_pipeline(
     video_id: str,
     job_store: JobStore,
     settings: Settings,
+    db: Optional[DatabaseService] = None,
+    preferences: Optional[CookingPreferences] = None,
 ) -> None:
     """Run FFmpeg + OpenCV + local Whisper + Gemini Vision + Strands Agent (Gemini)."""
     job = job_store.get(video_id)
@@ -356,7 +429,7 @@ async def _run_gemini_pipeline(
             message="Transcribing speech with faster-whisper...",
         )
         whisper_service = LocalWhisperService(settings)
-        transcript = await asyncio.to_thread(whisper_service.transcribe, extracted_audio)
+        transcript = await asyncio.to_thread(whisper_service.transcribe, extracted_audio, job.language)
         job_store.update(video_id, transcript=transcript)
         logger.info("[%s] [GEMINI] faster-whisper returned %d segments", video_id, len(transcript))
     else:
@@ -393,6 +466,16 @@ async def _run_gemini_pipeline(
     )
     gemini_agent = GeminiRecipeAgentService(settings)
     recipe = await asyncio.to_thread(gemini_agent.generate_recipe, transcript, visual_observations)
+    personalized = await _finalize_with_optional_adaptation(
+        video_id=video_id,
+        user_id=job.user_id,
+        mode=job.mode,
+        recipe=recipe,
+        job_store=job_store,
+        settings=settings,
+        db=db,
+        preferences=preferences,
+    )
 
     job_store.update(
         video_id,
@@ -404,5 +487,6 @@ async def _run_gemini_pipeline(
         transcript=transcript,
         visual_observations=visual_observations,
         recipe=recipe,
+        personalized=personalized,
     )
     logger.info("[%s] [GEMINI] Pipeline completed: recipe='%s'", video_id, recipe.recipe_name)

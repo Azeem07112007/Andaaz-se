@@ -83,6 +83,58 @@ class ProcessingStatusResponse(BaseModel):
     frames_extracted: int = 0
 
 
+class CookingPreferences(BaseModel):
+    """User cooking preferences for 'Cook It Your Way' recipe adaptation."""
+
+    servings: int = Field(default=2, ge=1, le=20)
+    spice_level: Literal["Very Mild", "Mild", "Medium", "Spicy", "Extra Spicy"] = "Medium"
+    oil_preference: Literal["Less", "Normal", "More"] = "Normal"
+    salt_preference: Literal["Low", "Moderate", "Normal"] = "Normal"
+    taste_preference: Literal["Balanced", "Tangy", "Sweet", "Savory"] = "Balanced"
+    dietary_preference: Literal["No Restriction", "Vegetarian", "Vegan", "Egg-free"] = "No Restriction"
+    additional_instructions: str = Field(default="", max_length=500)
+
+
+class YouTubeUploadRequest(BaseModel):
+    """Request body for POST /api/upload-youtube."""
+
+    url: str = Field(min_length=10, max_length=500)
+
+
+class PersonalizeRequest(BaseModel):
+    """Request body for POST /api/process/{video_id} or POST /api/personalize/{video_id}."""
+
+    preferences: CookingPreferences
+    save_as_default: bool = False
+    language: Literal["auto", "en", "hi", "ta"] = "auto"
+
+
+class AdaptationChange(BaseModel):
+    """Highlights a single meaningful modification made during personalization."""
+
+    category: Literal["servings", "spice", "oil", "salt", "taste", "dietary", "method", "notes"]
+    title: str
+    detail: str
+
+
+class ValidationReport(BaseModel):
+    """Post-adaptation validation checks for consistency, safety, and dietary rules."""
+
+    passed: bool = True
+    checks: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PersonalizedRecipeResult(BaseModel):
+    """Complete personalized recipe payload alongside change highlights and validation."""
+
+    adapted_recipe: RecipeSchema
+    preferences: CookingPreferences
+    changes_summary: list[AdaptationChange] = Field(default_factory=list)
+    validation: ValidationReport = Field(default_factory=ValidationReport)
+    base_servings_assumed: str = "Original video portion"
+
+
 class ResultResponse(BaseModel):
     """Response returned by GET /api/result/{video_id}."""
 
@@ -93,3 +145,4 @@ class ResultResponse(BaseModel):
     transcript: list[TranscriptSegment] = Field(default_factory=list)
     visual_observations: list[VisualObservation] = Field(default_factory=list)
     recipe: Optional[RecipeSchema] = None
+    personalized: Optional[PersonalizedRecipeResult] = None
