@@ -5,9 +5,18 @@ const STAGES = [
   { key: 'extracting_media', label: 'FFmpeg Audio & OpenCV Frames' },
   { key: 'transcribing', label: 'Speech Recognition' },
   { key: 'analyzing_frames', label: 'Multimodal Frame Vision' },
-  { key: 'synthesizing_recipe', label: 'Strands Agent Synthesis' },
+  { key: 'synthesizing_recipe', label: 'Recipe Synthesis' },
+  { key: 'adapting_recipe', label: 'Cook It Your Way Adaptation' },
   { key: 'completed', label: 'Structured Recipe Ready' },
 ];
+
+function cleanStatusMessage(msg) {
+  if (!msg) return '';
+  return msg
+    .replace(/\s*\([^)]*(?:Gemini|Strands|AWS|Ollama)[^)]*\)/gi, '')
+    .replace(/\s+\./g, '.')
+    .trim();
+}
 
 export default function ProcessingStatus({ statusData, uploadInfo }) {
   if (!statusData && !uploadInfo) return null;
@@ -19,51 +28,54 @@ export default function ProcessingStatus({ statusData, uploadInfo }) {
   const currentIndex = STAGES.findIndex((s) => s.key === currentStage);
 
   return (
-    <div className="bg-navy rounded-3xl border border-glacier/10 p-6 sm:p-8 shadow-xl shadow-midnight/50">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div className="bg-white rounded-3xl border border-borderwarm p-6 sm:p-8 shadow-card">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
-          <span className="text-[11px] font-semibold uppercase tracking-widest text-glacier">
+          <span className="text-[11px] font-semibold uppercase tracking-widest text-terracotta">
             Step 2 &bull; Pipeline Status
           </span>
-          <h2 className="font-display text-lg sm:text-xl font-bold text-softwhite mt-0.5">
-            {statusData?.message || uploadInfo?.message}
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-espresso mt-0.5">
+            {cleanStatusMessage(statusData?.message || uploadInfo?.message)}
           </h2>
         </div>
 
         <span
-          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
+          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border ${
             isCompleted
-              ? 'bg-glacier text-midnight'
+              ? 'bg-sage-light text-sage-dark border-sage/30'
               : isFailed
-                ? 'bg-midnight text-ice border border-glacier/30'
-                : 'bg-glacier/15 text-glacier'
+                ? 'bg-terracotta-light text-terracotta-dark border-terracotta/30'
+                : 'bg-terracotta-light text-terracotta border-terracotta/25'
           }`}
         >
           {progress}% &bull; {statusData?.status || 'uploaded'}
         </span>
       </div>
 
-      <div className="w-full h-2.5 bg-midnight rounded-full overflow-hidden mb-6">
+      {/* Clean Light Progress Bar */}
+      <div className="w-full h-3 bg-sand rounded-full overflow-hidden mb-6 border border-borderwarm/70">
         <div
           className={`h-full transition-all duration-500 rounded-full ${
             isFailed
-              ? 'bg-bluegrey/60'
-              : 'bg-gradient-to-r from-glacier to-ice'
+              ? 'bg-terracotta/60'
+              : isCompleted
+                ? 'bg-sage'
+                : 'bg-gradient-to-r from-terracotta to-sage'
           }`}
           style={{ width: `${progress}%` }}
         />
       </div>
 
       {isFailed && statusData?.error && (
-        <div className="mb-5 p-4 rounded-2xl bg-midnight/85 border border-glacier/25 text-ice text-sm flex items-start gap-3">
-          <AlertCircle className="w-4 h-4 text-glacier mt-0.5 shrink-0" />
+        <div className="mb-6 p-4 rounded-2xl bg-terracotta-light/80 border border-terracotta/30 text-sm flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-terracotta mt-0.5 shrink-0" />
           <div className="space-y-1">
-            <p className="font-semibold text-softwhite">
+            <p className="font-semibold text-espresso">
               Pipeline stopped at stage: {currentStage}
             </p>
-            <p className="text-bluegrey leading-relaxed">{statusData.error}</p>
+            <p className="text-warmgrey leading-relaxed break-words">{statusData.error}</p>
             {(statusData.frames_extracted > 0 || statusData.transcript_count > 0) && (
-              <p className="text-xs text-ice/80 pt-1">
+              <p className="text-xs text-espresso/80 pt-1 font-medium">
                 Completed before failure: {statusData.frames_extracted} frames extracted,{' '}
                 {statusData.transcript_count} transcript segments captured.
               </p>
@@ -81,24 +93,24 @@ export default function ProcessingStatus({ statusData, uploadInfo }) {
           return (
             <div
               key={stage.key}
-              className={`flex items-center gap-3 px-3.5 py-3 rounded-xl text-xs font-medium transition-all duration-200 ${
+              className={`flex items-center gap-3 px-4 py-3.5 rounded-xl text-xs font-medium border transition-all duration-200 ${
                 isDone
-                  ? 'bg-glacier/12 text-ice'
+                  ? 'bg-sage-light border-sage/25 text-sage-dark'
                   : isActive
-                    ? 'bg-midnight text-softwhite ring-1 ring-glacier/50'
+                    ? 'bg-terracotta-light border-terracotta/40 text-terracotta-dark ring-1 ring-terracotta/25'
                     : isFailedStage
-                      ? 'bg-midnight text-ice ring-1 ring-bluegrey/40'
-                      : 'bg-midnight/50 text-bluegrey'
+                      ? 'bg-terracotta-light/80 border-terracotta/40 text-terracotta-dark'
+                      : 'bg-cream border-borderwarm text-warmgrey'
               }`}
             >
               {isDone ? (
-                <CheckCircle2 className="w-4 h-4 text-glacier shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-sage shrink-0" />
               ) : isActive ? (
-                <Loader2 className="w-4 h-4 text-glacier animate-spin shrink-0" />
+                <Loader2 className="w-4 h-4 text-terracotta animate-spin shrink-0" />
               ) : isFailedStage ? (
-                <AlertCircle className="w-4 h-4 text-ice shrink-0" />
+                <AlertCircle className="w-4 h-4 text-terracotta shrink-0" />
               ) : (
-                <span className="w-4 h-4 rounded-full border border-bluegrey/35 shrink-0" />
+                <span className="w-4 h-4 rounded-full border-2 border-borderwarm bg-white shrink-0" />
               )}
               <span className="truncate">{stage.label}</span>
             </div>

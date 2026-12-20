@@ -1,23 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ChefHat } from 'lucide-react';
+import { AlertCircle, ChefHat, Upload } from 'lucide-react';
 import {
   fetchHealth,
+  fetchPreferences,
   getProcessingStatus,
   getRecipeResult,
+  getVideoPreviewUrl,
+  personalizeRecipe,
+  saveDefaultPreferences,
   startProcessing,
   uploadVideo,
+  uploadYouTubeUrl,
 } from './api/client';
 import LandingHero from './components/LandingHero';
 import VideoUploader from './components/VideoUploader';
+import PreferencesPanel from './components/PreferencesPanel';
 import ProcessingStatus from './components/ProcessingStatus';
 import TranscriptPanel from './components/TranscriptPanel';
 import RecipeView from './components/RecipeView';
+
+const DEFAULT_PREFERENCES = {
+  servings: 2,
+  spice_level: 'Medium',
+  oil_preference: 'Normal',
+  salt_preference: 'Normal',
+  taste_preference: 'Balanced',
+  dietary_preference: 'No Restriction',
+  additional_instructions: '',
+};
 
 export default function App() {
   const workspaceRef = useRef(null);
   const videoRef = useRef(null);
 
   const [modeInfo, setModeInfo] = useState(null);
+  const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
+  const [isSavingDefault, setIsSavingDefault] = useState(false);
+  const [defaultSavedMsg, setDefaultSavedMsg] = useState('');
+  const [isPersonalizing, setIsPersonalizing] = useState(false);
+
+  const [inputMode, setInputMode] = useState('youtube');
+  const [youtubeUrl, setYoutubeUrl] = useState('');
+  const [language, setLanguage] = useState('auto');
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [isUploading, setIsUploading] = useState(false);
@@ -33,11 +57,19 @@ export default function App() {
       .catch(() => {
         // Backend may still be starting
       });
+
+    fetchPreferences()
+      .then((saved) => {
+        if (saved) setPreferences(saved);
+      })
+      .catch(() => {
+        // Use defaults if preferences endpoint is unavailable
+      });
   }, []);
 
   useEffect(() => {
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
 
@@ -46,14 +78,15 @@ export default function App() {
     setUploadInfo(null);
     setStatusData(null);
     setResultData(null);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
   };
 
   const handleClearFile = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     setSelectedFile(null);
+    setYoutubeUrl('');
     setPreviewUrl('');
     setUploadInfo(null);
     setStatusData(null);
@@ -61,9 +94,16 @@ export default function App() {
     setErrorMsg('');
   };
 
+  const handleInputModeChange = (nextMode) => {
+    if (nextMode === inputMode) return;
+    handleClearFile();
+    setInputMode(nextMode);
+  };
+
   const handleSeekVideo = (seconds) => {
     if (videoRef.current && typeof seconds === 'number' && !Number.isNaN(seconds)) {
       videoRef.current.currentTime = seconds;
+      videoRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       videoRef.current.play().catch(() => {});
     }
   };
@@ -72,19 +112,55 @@ export default function App() {
     workspaceRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
+  const handleSaveDefaultPreferences = async () => {
+    setIsSavingDefault(true);
+    setDefaultSavedMsg('');
+    try {
+      const saved = await saveDefaultPreferences(preferences);
+      setPreferences(saved);
+      setDefaultSavedMsg('Default cooking profile saved.');
+      setTimeout(() => setDefaultSavedMsg(''), 3500);
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not save default preferences.');
+    } finally {
+      setIsSavingDefault(false);
+    }
+  };
+
+  const handlePersonalizeExisting = async () => {
+    if (!resultData?.video_id) return;
+    setErrorMsg('');
+    setIsPersonalizing(true);
+    try {
+      const personalized = await personalizeRecipe(resultData.video_id, preferences, false);
+      setResultData((prev) => (prev ? { ...prev, personalized } : prev));
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to personalize recipe.');
+    } finally {
+      setIsPersonalizing(false);
+    }
+  };
+
   const handleSubmit = async () => {
-    if (!selectedFile) return;
+    if (inputMode === 'file' && !selectedFile) return;
+    if (inputMode === 'youtube' && !youtubeUrl.trim()) return;
     setErrorMsg('');
     setResultData(null);
     setIsUploading(true);
 
     try {
-      const uploaded = await uploadVideo(selectedFile);
+      const uploaded =
+        inputMode === 'youtube'
+          ? await uploadYouTubeUrl(youtubeUrl.trim())
+          : await uploadVideo(selectedFile);
       setUploadInfo(uploaded);
+      if (inputMode === 'youtube') {
+        setPreviewUrl(getVideoPreviewUrl(uploaded.video_id));
+      }
       setIsUploading(false);
       setIsProcessing(true);
 
-      await startProcessing(uploaded.video_id);
+      await startProcessing(uploaded.video_id, preferences, false, language);
 
       const poll = async () => {
         const status = await getProcessingStatus(uploaded.video_id);
@@ -114,41 +190,48 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-midnight text-softwhite">
-      {/* Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-navy/85 backdrop-blur-md border-b border-glacier/10">
+    <div className="min-h-screen flex flex-col bg-cream text-espresso">
+      {/* Clean Warm Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-borderwarm">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-glacier/15 flex items-center justify-center text-glacier">
+            <div className="w-9 h-9 rounded-xl bg-terracotta text-white flex items-center justify-center shadow-sm">
               <ChefHat className="w-5 h-5" />
             </div>
             <div>
-              <span className="font-display font-bold text-base tracking-tight text-softwhite">
+              <span className="font-display font-bold text-lg tracking-tight text-espresso">
                 Andaaz Se
               </span>
-              <span className="hidden sm:inline-block ml-2.5 text-xs text-bluegrey border-l border-bluegrey/25 pl-2.5">
+              <span className="hidden md:inline-block ml-2.5 text-xs text-warmgrey border-l border-borderwarm pl-2.5">
                 Multimodal Culinary AI
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {modeInfo && (
-              <span className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-midnight/80 text-xs font-medium text-ice">
-                <span className="w-1.5 h-1.5 rounded-full bg-glacier" />
-                {modeInfo.mode === 'aws'
-                  ? `AWS · ${modeInfo.aws_region}`
-                  : modeInfo.mode === 'gemini'
-                    ? 'Gemini AI Mode'
-                    : 'Local Processing'}
-              </span>
-            )}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-warmgrey">
+            <a href="#features" className="hover:text-terracotta transition-colors">
+              Features
+            </a>
+            <a href="#how-it-works" className="hover:text-terracotta transition-colors">
+              How It Works
+            </a>
             <button
               type="button"
               onClick={scrollToWorkspace}
-              className="px-4 py-2 rounded-xl bg-glacier hover:bg-ice text-midnight text-xs font-semibold transition-all duration-200"
+              className="hover:text-terracotta transition-colors"
             >
-              Upload Video
+              Workspace
+            </button>
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={scrollToWorkspace}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-terracotta hover:bg-terracotta-dark text-white text-xs sm:text-sm font-semibold shadow-sm transition-all duration-200"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Video</span>
             </button>
           </div>
         </div>
@@ -158,21 +241,25 @@ export default function App() {
 
       <main
         ref={workspaceRef}
-        className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 pb-16 pt-4 space-y-8"
+        className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 pb-20 pt-6 space-y-8"
       >
         {errorMsg && (
-          <div className="rounded-2xl bg-navy p-4 flex items-start gap-3 text-sm text-ice border border-glacier/30 shadow-lg shadow-midnight/50">
-            <AlertCircle className="w-5 h-5 text-glacier shrink-0 mt-0.5" />
+          <div className="rounded-2xl bg-terracotta-light p-4 flex items-start gap-3 text-sm border border-terracotta/30 shadow-sm">
+            <AlertCircle className="w-5 h-5 text-terracotta shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold text-softwhite">Processing Error</p>
-              <p className="text-bluegrey mt-0.5 leading-relaxed">{errorMsg}</p>
+              <p className="font-semibold text-espresso">Processing Error</p>
+              <p className="text-warmgrey mt-0.5 leading-relaxed">{errorMsg}</p>
             </div>
           </div>
         )}
 
         {/* Primary Focal Section: Upload & Preview */}
         <VideoUploader
+          inputMode={inputMode}
+          onInputModeChange={handleInputModeChange}
           selectedFile={selectedFile}
+          youtubeUrl={youtubeUrl}
+          onYouTubeUrlChange={setYoutubeUrl}
           previewUrl={previewUrl}
           onFileSelect={handleFileSelect}
           onClearFile={handleClearFile}
@@ -180,6 +267,20 @@ export default function App() {
           isUploading={isUploading}
           isProcessing={isProcessing}
           videoRef={videoRef}
+          language={language}
+          onLanguageChange={setLanguage}
+        />
+
+        {/* Cook It Your Way: Personalization Preferences */}
+        <PreferencesPanel
+          preferences={preferences}
+          onChange={setPreferences}
+          onSaveDefault={handleSaveDefaultPreferences}
+          isSavingDefault={isSavingDefault}
+          defaultSavedMsg={defaultSavedMsg}
+          hasResult={Boolean(resultData?.recipe)}
+          onPersonalizeNow={handlePersonalizeExisting}
+          isPersonalizing={isPersonalizing}
         />
 
         {/* Processing Pipeline Section */}
@@ -198,8 +299,14 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-glacier/10 bg-navy/70 py-6 text-center text-xs text-bluegrey">
-        Andaaz Se &bull; Built with React, FastAPI, AWS S3, Amazon Transcribe, Amazon Bedrock &amp; Strands Agents
+      <footer className="border-t border-borderwarm bg-sand/60 py-7 px-4">
+        <div className="max-w-6xl mx-auto flex items-center justify-center text-xs text-warmgrey">
+          <div className="flex items-center gap-2 font-medium text-espresso">
+            <ChefHat className="w-4 h-4 text-terracotta" />
+            <span>Andaaz Se</span>
+            <span className="text-warmgrey font-normal">&bull; Multimodal Culinary AI</span>
+          </div>
+        </div>
       </footer>
     </div>
   );
